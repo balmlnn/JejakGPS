@@ -15,10 +15,15 @@ jobs:
           ls ./*.jsx >/dev/null 2>&1 && cp "$(ls ./*.jsx | head -n 1)" src/App.jsx
           test -f src/App.jsx || { echo "File .jsx belum diunggah"; exit 1; }
           sed -i '/^```/d' src/App.jsx
+      - run: python3 peta.py
+      - run: python3 fix.py
+      - run: python3 bg.py
       - run: npm install
       - run: npm run build
       - run: npx cap add android
       - name: Ikon dan izin
+      - name: Izin tracking background
+        run: sed -i 's#</manifest>#<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/></manifest>#' android/app/src/main/AndroidManifest.xml
         run: |
           cp -r res/. android/app/src/main/res/
           M=android/app/src/main/AndroidManifest.xml
