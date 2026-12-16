@@ -15,6 +15,7 @@ jobs:
           ls ./*.jsx >/dev/null 2>&1 && cp "$(ls ./*.jsx | head -n 1)" src/App.jsx
           test -f src/App.jsx || { echo "File .jsx belum diunggah"; exit 1; }
           sed -i '/^```/d' src/App.jsx
+      - run: python3 peta.py
       - run: npm install
       - run: npm run build
       - run: npx cap add android
