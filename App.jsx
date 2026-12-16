@@ -1894,4 +1894,954 @@ export default function App() {
     return () => navigator.geolocation.clearWatch(watchId);
   }, [recordStatus, ingestPositionFix]);
 
-  // Kalkulasi telemetri 
+  // Kalkulasi telemetri langsung (Jarak Tempuh, Total Tanjakan, Elevasi Maks)
+  const telemetry = useMemo(() => {
+    let totalDistance = 0;
+    let totalAscent = 0;
+    let maxElevation = points[0]?.ele ?? currentPos?.ele ?? 0;
+
+    for (let i = 1; i < points.length; i++) {
+      totalDistance += haversineDistance(
+        points[i - 1].lat,
+        points[i - 1].lon,
+        points[i].lat,
+        points[i].lon
+      );
+      const dEle = (points[i].ele ?? 0) - (points[i - 1].ele ?? 0);
+      if (dEle > 0.5) totalAscent += dEle;
+      if ((points[i].ele ?? 0) > maxElevation) maxElevation = points[i].ele ?? 0;
+    }
+
+    const currentEle = currentPos?.ele ?? (points.length > 0 ? points[points.length - 1].ele : 0);
+    const speedKmh = (currentPos?.speed ?? 0) * 3.6;
+
+    return {
+      totalDistance,
+      totalAscent: Math.round(totalAscent),
+      maxElevation,
+      currentEle: Math.round(currentEle),
+      speedKmh: speedKmh.toFixed(1),
+    };
+  }, [points, currentPos]);
+
+  // Kontrol Mulai / Jeda / Lanjut / Selesai
+  const handleStartOrResume = () => {
+    setRecordStatus('recording');
+    if (currentPos && points.length === 0) {
+      ingestPositionFix(currentPos, true);
+    }
+    showToast('Perekaman jejak aktif.');
+  };
+
+  const handlePause = () => {
+    setRecordStatus('paused');
+    showToast('Perekaman dijeda.');
+  };
+
+  const handleOpenFinishSheet = () => {
+    setRecordStatus('paused');
+    const defaultName = `Pendakian ${new Date().toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+    })}`;
+    setTrackTitleInput(defaultName);
+    setShowFinishSheet(true);
+  };
+
+  const handleConfirmSaveAndReset = () => {
+    const cleanName = trackTitleInput.trim() || 'Jejak Tanpa Nama';
+    const newEntry = {
+      id: `trk-${Date.now()}`,
+      name: cleanName,
+      createdAt: points[0]?.time || new Date().toISOString(),
+      totalDistance: telemetry.totalDistance,
+      maxElevation: telemetry.maxElevation,
+      totalAscent: telemetry.totalAscent,
+      durationSeconds: elapsedSeconds,
+      points: [...points],
+      waypoints: [...waypoints],
+    };
+
+    const updatedHistory = [newEntry, ...history];
+    setHistory(updatedHistory);
+    try {
+      localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(updatedHistory));
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE);
+    } catch {
+      // Abaikan
+    }
+
+    // Reset sesi aktif
+    setPoints([]);
+    setWaypoints([]);
+    setElapsedSeconds(0);
+    setRecordStatus('idle');
+    setShowFinishSheet(false);
+    setActiveTab('history');
+    showToast(`Rute "${cleanName}" disimpan ke Riwayat.`);
+  };
+
+  // Simpan Waypoint baru dari modal cepat
+  const handleSaveWaypoint = () => {
+    const pos = currentPos || points[points.length - 1];
+    if (!pos) {
+      showToast('Posisi GPS belum tersedia.');
+      return;
+    }
+    const catObj = WAYPOINT_CATEGORIES.find((c) => c.id === wptCategory);
+    const labelName = wptNote.trim() || catObj?.label || 'Titik Penting';
+
+    const newWpt = {
+      id: `wpt-${Date.now()}`,
+      name: labelName,
+      note: wptNote.trim(),
+      category: wptCategory,
+      lat: pos.lat,
+      lon: pos.lon,
+      ele: pos.ele ?? 0,
+      time: new Date().toISOString(),
+    };
+
+    setWaypoints((prev) => [...prev, newWpt]);
+    setWptNote('');
+    setShowWaypointSheet(false);
+    showToast(`Waypoint "${labelName}" ditandai.`);
+  };
+
+  // Salin koordinat 1-ketukan untuk kondisi darurat
+  const handleCopyCoordinates = async () => {
+    if (!currentPos) return;
+    const coordStr = `${currentPos.lat.toFixed(6)}, ${currentPos.lon.toFixed(6)} (${Math.round(
+      currentPos.ele ?? 0
+    )} mdpl)`;
+    try {
+      await navigator.clipboard.writeText(coordStr);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = coordStr;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedCoords(true);
+    showToast('Koordinat GPS disalin ke papan klip.');
+    setTimeout(() => setCopiedCoords(false), 2000);
+  };
+
+  // Unduh File .GPX 1.1
+  const triggerDownloadGPX = (trackData) => {
+    const xml = generateGPXString(trackData);
+    const blob = new Blob([xml], { type: 'application/gpx+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeName = (trackData.name || 'JejakGPS')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_|_$/g, '');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `JejakGPS_${dateStamp}_${safeName}.gpx`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('File .GPX berhasil diunduh.');
+  };
+
+  // Impor File .GPX dari perangkat
+  const handleImportGPXFile = (file) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const text = String(ev.target?.result || '');
+        const parsed = parseGPXString(text);
+        setReferenceRoute(parsed);
+        setActiveTab('tracker');
+        showToast(`Rute panduan "${parsed.name}" dimuat ke peta.`);
+      } catch (err) {
+        showToast(err.message || 'Gagal membaca file GPX.');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  // Jadikan riwayat sebagai panduan di peta
+  const handleLoadHistoryAsReference = (item) => {
+    setReferenceRoute({
+      name: item.name,
+      points: item.points || [],
+      waypoints: item.waypoints || [],
+      totalDistance: item.totalDistance || 0,
+    });
+    setActiveTab('tracker');
+    showToast(`"${item.name}" dimuat sebagai rute panduan.`);
+  };
+
+  // Hapus item riwayat
+  const handleDeleteHistoryItem = (id) => {
+    const next = history.filter((h) => h.id !== id);
+    setHistory(next);
+    try {
+      localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(next));
+    } catch {
+      // Abaikan
+    }
+    showToast('Catatan riwayat dihapus.');
+  };
+
+  const isDark = theme === 'dark';
+
+  // Status badge sinyal GPS di header
+  const accuracyVal = currentPos?.accuracy ?? null;
+  const isWeakSignal = accuracyVal === null || accuracyVal > 20 || Boolean(gpsError);
+
+  return (
+    <div
+      className={`min-h-screen w-full transition-colors ${
+        isDark ? 'bg-[#0C0E11] text-[#F3F4F6]' : 'bg-[#F5F5F2] text-[#111318]'
+      }`}
+    >
+      {/* Kontainer Utama Mobile-First (Optimal 360px-430px, terpusat max-w-md) */}
+      <div
+        className={`max-w-md mx-auto min-h-screen flex flex-col border-x ${
+          isDark ? 'border-[#252A34] bg-[#0C0E11]' : 'border-[#D6D9DF] bg-[#F5F5F2]'
+        }`}
+      >
+        {/* ================================================================
+            HEADER INSTRUMEN RINGKAS
+        ================================================================ */}
+        <header
+          className={`sticky top-0 z-20 px-3 py-2.5 border-b ${
+            isDark
+              ? 'bg-[#14171D] border-[#252A34]'
+              : 'bg-[#FFFFFF] border-[#D6D9DF]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            {/* Identitas Aplikasi & Badge Status Satelit */}
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded bg-[#EA580C] flex items-center justify-center text-white shrink-0">
+                <Navigation className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-extrabold text-sm tracking-tight">JejakGPS</span>
+                  {/* Badge Status Sinyal Satelit GPS */}
+                  {isWeakSignal ? (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#D97706] text-white tabular-nums">
+                      <AlertTriangle className="w-3 h-3" />
+                      {accuracyVal ? `GPS ±${accuracyVal} m` : 'Cari GPS'}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#059669] text-white tabular-nums">
+                      <Radio className="w-3 h-3" />
+                      GPS ±{accuracyVal} m
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Kontrol Header: Toggle Tema Terang/Gelap */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setTheme(isDark ? 'light' : 'dark')}
+                aria-label="Ganti Tema Terang atau Gelap"
+                className={`p-1.5 rounded border transition-colors ${
+                  isDark
+                    ? 'bg-[#0C0E11] border-[#252A34] text-[#F3F4F6] hover:bg-[#1B2028]'
+                    : 'bg-[#F5F5F2] border-[#D6D9DF] text-[#111318] hover:bg-[#E5E7EB]'
+                }`}
+              >
+                {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          {/* Peringatan Sinyal GPS Perangkat jika ada */}
+          {gpsError && (
+            <div className="mt-2 px-2.5 py-1.5 rounded border border-[#D97706] bg-[#D97706]/10 text-[#D97706] text-[11px] font-medium">
+              {gpsError}
+            </div>
+          )}
+        </header>
+
+        {/* ================================================================
+            NOTIFIKASI STATUS RINGKAS (TOAST NON-INTRUSIF)
+        ================================================================ */}
+        {toastMsg && (
+          <div className="px-3 pt-2">
+            <div
+              className={`px-3 py-2 rounded border text-xs font-semibold flex items-center justify-between ${
+                isDark
+                  ? 'bg-[#14171D] border-[#059669] text-[#F3F4F6]'
+                  : 'bg-[#FFFFFF] border-[#059669] text-[#111318]'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
+                <span>{toastMsg}</span>
+              </div>
+              <button type="button" onClick={() => setToastMsg('')}>
+                <X className="w-3.5 h-3.5 opacity-60" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================
+            KONTEN UTAMA BERDASARKAN TAB AKTIF
+        ================================================================ */}
+        <main className="flex-1 p-3 pb-24">
+          {activeTab === 'tracker' && (
+            <div className="space-y-3">
+              {/* 1. Kanvas Peta Vektor Jejak */}
+              <TrailCanvas
+                theme={theme}
+                points={points}
+                waypoints={waypoints}
+                currentPos={currentPos}
+                heading={heading}
+                referenceRoute={referenceRoute}
+              />
+
+              {/* 2. Kartu Telemetri Ringkas (Grid 2x2) */}
+              <div className="grid grid-cols-2 gap-2">
+                {/* Sel 1: Jarak Tempuh */}
+                <div
+                  className={`p-3 rounded-lg border ${
+                    isDark
+                      ? 'bg-[#14171D] border-[#252A34]'
+                      : 'bg-[#FFFFFF] border-[#D6D9DF]'
+                  }`}
+                >
+                  <div
+                    className={`text-[11px] font-semibold uppercase tracking-wide ${
+                      isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                    }`}
+                  >
+                    Jarak Tempuh
+                  </div>
+                  <div className="text-xl font-extrabold tabular-nums mt-0.5 leading-tight">
+                    {formatDistance(telemetry.totalDistance)}
+                  </div>
+                  <div
+                    className={`text-[11px] tabular-nums mt-1 ${
+                      isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                    }`}
+                  >
+                    Laju {telemetry.speedKmh} km/jam
+                  </div>
+                </div>
+
+                {/* Sel 2: Ketinggian & Total Tanjakan */}
+                <div
+                  className={`p-3 rounded-lg border ${
+                    isDark
+                      ? 'bg-[#14171D] border-[#252A34]'
+                      : 'bg-[#FFFFFF] border-[#D6D9DF]'
+                  }`}
+                >
+                  <div
+                    className={`text-[11px] font-semibold uppercase tracking-wide ${
+                      isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                    }`}
+                  >
+                    Elevasi & Tanjakan
+                  </div>
+                  <div className="text-xl font-extrabold tabular-nums mt-0.5 leading-tight">
+                    {currentPos || points.length > 0 ? `${telemetry.currentEle} mdpl` : '-- mdpl'}
+                  </div>
+                  <div className="text-[11px] font-bold tabular-nums mt-1 text-[#059669]">
+                    +{telemetry.totalAscent} m tanjakan
+                  </div>
+                </div>
+
+                {/* Sel 3: Durasi Perjalanan */}
+                <div
+                  className={`p-3 rounded-lg border ${
+                    isDark
+                      ? 'bg-[#14171D] border-[#252A34]'
+                      : 'bg-[#FFFFFF] border-[#D6D9DF]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className={`text-[11px] font-semibold uppercase tracking-wide ${
+                        isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                      }`}
+                    >
+                      Durasi
+                    </span>
+                    <Clock
+                      className={`w-3.5 h-3.5 ${
+                        recordStatus === 'recording'
+                          ? 'text-[#EA580C]'
+                          : isDark
+                          ? 'text-[#9CA3AF]'
+                          : 'text-[#585F6B]'
+                      }`}
+                    />
+                  </div>
+                  <div className="text-xl font-extrabold tabular-nums mt-0.5 leading-tight">
+                    {formatDuration(elapsedSeconds)}
+                  </div>
+                  <div
+                    className={`text-[11px] font-semibold mt-1 ${
+                      recordStatus === 'recording'
+                        ? 'text-[#EA580C]'
+                        : recordStatus === 'paused'
+                        ? 'text-[#D97706]'
+                        : isDark
+                        ? 'text-[#9CA3AF]'
+                        : 'text-[#585F6B]'
+                    }`}
+                  >
+                    {recordStatus === 'recording'
+                      ? 'Merekam Jejak'
+                      : recordStatus === 'paused'
+                      ? 'Dijeda'
+                      : 'Siap Rekam'}
+                  </div>
+                </div>
+
+                {/* Sel 4: Koordinat GPS + Salin 1-Ketukan */}
+                <div
+                  className={`p-3 rounded-lg border flex flex-col justify-between ${
+                    isDark
+                      ? 'bg-[#14171D] border-[#252A34]'
+                      : 'bg-[#FFFFFF] border-[#D6D9DF]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span
+                      className={`text-[11px] font-semibold uppercase tracking-wide ${
+                        isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                      }`}
+                    >
+                      Koordinat
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyCoordinates}
+                      disabled={!currentPos}
+                      title="Salin Koordinat Darurat"
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold transition-colors ${
+                        copiedCoords
+                          ? 'bg-[#059669] border-[#059669] text-white'
+                          : isDark
+                          ? 'bg-[#0C0E11] border-[#252A34] text-[#F3F4F6] hover:border-[#EA580C]'
+                          : 'bg-[#F5F5F2] border-[#D6D9DF] text-[#111318] hover:border-[#EA580C]'
+                      }`}
+                    >
+                      {copiedCoords ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          <span>Tersalin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Salin</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {currentPos ? (
+                    <div className="mt-1 space-y-0.5 text-xs font-bold tabular-nums leading-snug">
+                      <div>{currentPos.lat.toFixed(6)}°</div>
+                      <div>{currentPos.lon.toFixed(6)}°</div>
+                    </div>
+                  ) : (
+                    <div
+                      className={`text-xs font-semibold tabular-nums mt-1 ${
+                        isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                      }`}
+                    >
+                      --.------°
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 3. Kontrol Aksi Utama (Ramah Ibu Jari) */}
+              <div
+                className={`p-3 rounded-lg border space-y-2.5 ${
+                  isDark
+                    ? 'bg-[#14171D] border-[#252A34]'
+                    : 'bg-[#FFFFFF] border-[#D6D9DF]'
+                }`}
+              >
+                {/* Tombol Utama: Tandai Titik (Waypoint) */}
+                <button
+                  type="button"
+                  onClick={() => setShowWaypointSheet(true)}
+                  className="w-full py-3 px-4 rounded-lg bg-[#EA580C] hover:bg-[#C2410C] active:bg-[#9A3412] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors"
+                >
+                  <MapPin className="w-4 h-4" />
+                  <span>Tandai Titik (Waypoint)</span>
+                  {waypoints.length > 0 && (
+                    <span className="ml-1 px-1.5 py-0.5 rounded bg-black/25 text-xs tabular-nums">
+                      {waypoints.length}
+                    </span>
+                  )}
+                </button>
+
+                {/* Baris Kontrol Mulai / Jeda / Lanjut / Selesai Rekam Jalur */}
+                {recordStatus === 'idle' && (
+                  <button
+                    type="button"
+                    onClick={handleStartOrResume}
+                    className="w-full py-3 px-4 rounded-lg bg-[#059669] hover:bg-[#047857] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Mulai Rekam Jalur</span>
+                  </button>
+                )}
+
+                {recordStatus === 'recording' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePause}
+                      className="py-2.5 px-3 rounded-lg border-2 border-[#D97706] text-[#D97706] hover:bg-[#D97706] hover:text-white font-bold text-sm flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Pause className="w-4 h-4" />
+                      <span>Jeda</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenFinishSheet}
+                      className={`py-2.5 px-3 rounded-lg border font-bold text-sm flex items-center justify-center gap-1.5 transition-colors ${
+                        isDark
+                          ? 'bg-[#0C0E11] border-[#252A34] text-[#F3F4F6] hover:bg-[#1E232C]'
+                          : 'bg-[#F5F5F2] border-[#D6D9DF] text-[#111318] hover:bg-[#E5E7EB]'
+                      }`}
+                    >
+                      <Square className="w-4 h-4 fill-current" />
+                      <span>Selesai</span>
+                    </button>
+                  </div>
+                )}
+
+                {recordStatus === 'paused' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleStartOrResume}
+                      className="py-2.5 px-3 rounded-lg bg-[#059669] hover:bg-[#047857] text-white font-bold text-sm flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>Lanjutkan</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenFinishSheet}
+                      className={`py-2.5 px-3 rounded-lg border font-bold text-sm flex items-center justify-center gap-1.5 transition-colors ${
+                        isDark
+                          ? 'bg-[#0C0E11] border-[#252A34] text-[#F3F4F6] hover:bg-[#1E232C]'
+                          : 'bg-[#F5F5F2] border-[#D6D9DF] text-[#111318] hover:bg-[#E5E7EB]'
+                      }`}
+                    >
+                      <Square className="w-4 h-4 fill-current" />
+                      <span>Selesai</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Daftar Ringkas Waypoint Sesi Aktif */}
+              {waypoints.length > 0 && (
+                <div
+                  className={`p-3 rounded-lg border ${
+                    isDark
+                      ? 'bg-[#14171D] border-[#252A34]'
+                      : 'bg-[#FFFFFF] border-[#D6D9DF]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-bold">
+                      Waypoint Ditandai ({waypoints.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('compass')}
+                      className="text-xs font-bold text-[#EA580C] hover:underline"
+                    >
+                      Buka Kompas Target →
+                    </button>
+                  </div>
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                    {waypoints.map((w) => {
+                      const cat = WAYPOINT_CATEGORIES.find((c) => c.id === w.category);
+                      const IconComp = cat ? cat.icon : MapPin;
+                      return (
+                        <div
+                          key={w.id}
+                          className={`px-2.5 py-2 rounded border flex items-center justify-between gap-2 text-xs ${
+                            isDark
+                              ? 'bg-[#0C0E11] border-[#252A34]'
+                              : 'bg-[#F5F5F2] border-[#D6D9DF]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <IconComp
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                w.category === 'parkir' ? 'text-[#059669]' : 'text-[#EA580C]'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-semibold truncate">{w.name}</div>
+                              {w.note && w.note !== w.name && (
+                                <div
+                                  className={`text-[11px] truncate ${
+                                    isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                                  }`}
+                                >
+                                  {w.note}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-semibold tabular-nums shrink-0 ${
+                              isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                            }`}
+                          >
+                            {Math.round(w.ele ?? 0)} mdpl
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'compass' && (
+            <CompassAndElevationTab
+              theme={theme}
+              points={points}
+              waypoints={waypoints}
+              referenceRoute={referenceRoute}
+              currentPos={currentPos}
+              heading={heading}
+              hasDeviceCompass={hasDeviceCompass}
+              onAdjustManualHeading={(deg) => setHeading(deg)}
+            />
+          )}
+
+          {activeTab === 'history' && (
+            <HistoryAndGPXTab
+              theme={theme}
+              activePoints={points}
+              activeWaypoints={waypoints}
+              history={history}
+              referenceRoute={referenceRoute}
+              onExportActiveGPX={() =>
+                triggerDownloadGPX({
+                  name: `Jejak_Aktif_${new Date().toLocaleDateString('id-ID')}`,
+                  points,
+                  waypoints,
+                  createdAt: points[0]?.time || new Date().toISOString(),
+                })
+              }
+              onExportHistoryGPX={(item) => triggerDownloadGPX(item)}
+              onImportGPXFile={handleImportGPXFile}
+              onClearReference={() => {
+                setReferenceRoute(null);
+                showToast('Rute panduan dihapus.');
+              }}
+              onLoadHistoryAsReference={handleLoadHistoryAsReference}
+              onDeleteHistoryItem={handleDeleteHistoryItem}
+            />
+          )}
+        </main>
+
+        {/* ================================================================
+            NAVIGASI BAWAH 3 TAB BERSIH
+        ================================================================ */}
+        <nav
+          className={`fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md z-20 border-t grid grid-cols-3 ${
+            isDark
+              ? 'bg-[#14171D] border-[#252A34]'
+              : 'bg-[#FFFFFF] border-[#D6D9DF]'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setActiveTab('tracker')}
+            className={`py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-bold transition-colors ${
+              activeTab === 'tracker'
+                ? 'text-[#EA580C]'
+                : isDark
+                ? 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                : 'text-[#585F6B] hover:text-[#111318]'
+            }`}
+          >
+            <Navigation className="w-4 h-4" />
+            <span>Peta Jejak</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('compass')}
+            className={`py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-bold border-x transition-colors ${
+              isDark ? 'border-[#252A34]' : 'border-[#D6D9DF]'
+            } ${
+              activeTab === 'compass'
+                ? 'text-[#EA580C]'
+                : isDark
+                ? 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                : 'text-[#585F6B] hover:text-[#111318]'
+            }`}
+          >
+            <Compass className="w-4 h-4" />
+            <span>Kompas & Elevasi</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('history')}
+            className={`py-2.5 px-2 flex flex-col items-center justify-center gap-1 text-xs font-bold transition-colors ${
+              activeTab === 'history'
+                ? 'text-[#EA580C]'
+                : isDark
+                ? 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                : 'text-[#585F6B] hover:text-[#111318]'
+            }`}
+          >
+            <History className="w-4 h-4" />
+            <span>Riwayat & GPX</span>
+          </button>
+        </nav>
+
+        {/* ================================================================
+            LEMBAR PILIH CEPAT WAYPOINT (MODAL / BOTTOM SHEET)
+        ================================================================ */}
+        {showWaypointSheet && (
+          <div className="fixed inset-0 z-40 bg-black/60 flex items-end sm:items-center justify-center p-3">
+            <div
+              className={`w-full max-w-md rounded-lg border p-4 ${
+                isDark
+                  ? 'bg-[#14171D] border-[#252A34] text-[#F3F4F6]'
+                  : 'bg-[#FFFFFF] border-[#D6D9DF] text-[#111318]'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-[#EA580C]" />
+                  <h3 className="text-sm font-extrabold">Tandai Titik (Waypoint)</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowWaypointSheet(false)}
+                  className="p-1 rounded hover:opacity-75"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Grid 6 Kategori Ikon Garis Crisp */}
+              <div className="grid grid-cols-2 gap-2 mb-3">
+                {WAYPOINT_CATEGORIES.map((cat) => {
+                  const IconComp = cat.icon;
+                  const selected = wptCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setWptCategory(cat.id)}
+                      className={`p-2.5 rounded border text-left flex items-center gap-2 text-xs font-bold transition-colors ${
+                        selected
+                          ? 'bg-[#EA580C] border-[#EA580C] text-white'
+                          : isDark
+                          ? 'bg-[#0C0E11] border-[#252A34] text-[#F3F4F6] hover:border-[#585F6B]'
+                          : 'bg-[#F5F5F2] border-[#D6D9DF] text-[#111318] hover:border-[#9CA3AF]'
+                      }`}
+                    >
+                      <IconComp className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{cat.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Input Nama / Catatan Singkat */}
+              <div className="mb-3">
+                <label
+                  className={`block text-[11px] font-semibold mb-1 ${
+                    isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                  }`}
+                >
+                  Nama atau Catatan Singkat (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={wptNote}
+                  onChange={(e) => setWptNote(e.target.value)}
+                  placeholder="Contoh: Simpang Kanan ke Puncak / Mata Air"
+                  className={`w-full px-3 py-2.5 rounded border text-sm focus:outline-none focus:border-[#EA580C] ${
+                    isDark
+                      ? 'bg-[#0C0E11] border-[#252A34] text-[#F3F4F6]'
+                      : 'bg-[#F5F5F2] border-[#D6D9DF] text-[#111318]'
+                  }`}
+                />
+              </div>
+
+              {/* Info Koordinat yang Akan Disimpan */}
+              {currentPos && (
+                <div
+                  className={`mb-3 px-3 py-2 rounded border text-[11px] tabular-nums flex items-center justify-between ${
+                    isDark
+                      ? 'bg-[#0C0E11] border-[#252A34] text-[#9CA3AF]'
+                      : 'bg-[#F5F5F2] border-[#D6D9DF] text-[#585F6B]'
+                  }`}
+                >
+                  <span>
+                    {currentPos.lat.toFixed(6)}°, {currentPos.lon.toFixed(6)}°
+                  </span>
+                  <span className="font-bold">{Math.round(currentPos.ele ?? 0)} mdpl</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowWaypointSheet(false)}
+                  className={`py-2.5 px-3 rounded border text-xs font-bold ${
+                    isDark
+                      ? 'border-[#252A34] text-[#9CA3AF]'
+                      : 'border-[#D6D9DF] text-[#585F6B]'
+                  }`}
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveWaypoint}
+                  className="py-2.5 px-3 rounded bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Simpan Waypoint</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================
+            LEMBAR KONFIRMASI SELESAI & SIMPAN RUTE
+        ================================================================ */}
+        {showFinishSheet && (
+          <div className="fixed inset-0 z-40 bg-black/60 flex items-end sm:items-center justify-center p-3">
+            <div
+              className={`w-full max-w-md rounded-lg border p-4 ${
+                isDark
+                  ? 'bg-[#14171D] border-[#252A34] text-[#F3F4F6]'
+                  : 'bg-[#FFFFFF] border-[#D6D9DF] text-[#111318]'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-sm font-extrabold">Selesaikan & Simpan Jalur</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowFinishSheet(false)}
+                  className="p-1 rounded hover:opacity-75"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p
+                className={`text-xs mb-3 ${
+                  isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                }`}
+              >
+                Simpan rekaman jalur ini ke Riwayat lokal agar dapat diekspor menjadi file `.GPX`
+                kapan saja.
+              </p>
+
+              <div className="mb-3">
+                <label
+                  className={`block text-[11px] font-semibold mb-1 ${
+                    isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'
+                  }`}
+                >
+                  Nama Rute Perjalanan
+                </label>
+                <input
+                  type="text"
+                  value={trackTitleInput}
+                  onChange={(e) => setTrackTitleInput(e.target.value)}
+                  className={`w-full px-3 py-2.5 rounded border text-sm font-semibold focus:outline-none focus:border-[#EA580C] ${
+                    isDark
+                      ? 'bg-[#0C0E11] border-[#252A34] text-[#F3F4F6]'
+                      : 'bg-[#F5F5F2] border-[#D6D9DF] text-[#111318]'
+                  }`}
+                />
+              </div>
+
+              <div
+                className={`grid grid-cols-3 gap-2 p-2.5 rounded border mb-3 text-center text-xs ${
+                  isDark
+                    ? 'bg-[#0C0E11] border-[#252A34]'
+                    : 'bg-[#F5F5F2] border-[#D6D9DF]'
+                }`}
+              >
+                <div>
+                  <div className={`text-[10px] ${isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'}`}>
+                    Jarak
+                  </div>
+                  <div className="font-bold tabular-nums">
+                    {formatDistance(telemetry.totalDistance)}
+                  </div>
+                </div>
+                <div>
+                  <div className={`text-[10px] ${isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'}`}>
+                    Tanjakan
+                  </div>
+                  <div className="font-bold tabular-nums text-[#059669]">
+                    +{telemetry.totalAscent} m
+                  </div>
+                </div>
+                <div>
+                  <div className={`text-[10px] ${isDark ? 'text-[#9CA3AF]' : 'text-[#585F6B]'}`}>
+                    Durasi
+                  </div>
+                  <div className="font-bold tabular-nums">
+                    {formatDuration(elapsedSeconds)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowFinishSheet(false)}
+                  className={`py-2.5 px-3 rounded border text-xs font-bold ${
+                    isDark
+                      ? 'border-[#252A34] text-[#9CA3AF]'
+                      : 'border-[#D6D9DF] text-[#585F6B]'
+                  }`}
+                >
+                  Kembali Rekam
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmSaveAndReset}
+                  className="py-2.5 px-3 rounded bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold"
+                >
+                  Simpan ke Riwayat
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
