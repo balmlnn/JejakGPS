@@ -16,6 +16,7 @@ jobs:
           test -f src/App.jsx || { echo "File .jsx belum diunggah"; exit 1; }
           sed -i '/^```/d' src/App.jsx
       - run: python3 peta.py
+      - run: python3 fix.py
       - run: npm install
       - run: npm run build
       - run: npx cap add android
