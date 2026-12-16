@@ -1,3 +1,4 @@
+import { drawMap, followUser, drawRefPoints } from './map.js';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Compass,
@@ -434,6 +435,8 @@ function TrailCanvas({
       }
     }
 
+    ({ worldCenterX, worldCenterY, scale, centerX, centerY } = followUser(currentPos, toMeters, { worldCenterX, worldCenterY, scale, centerX, centerY, autoFit, manualScale, width, height, pan: panOffset }));
+
     // Fungsi konversi dunia (meter) -> layar (pixel)
     const worldToScreen = (wx, wy) => ({
       sx: centerX + (wx - worldCenterX) * scale,
@@ -470,12 +473,15 @@ function TrailCanvas({
       ctx.stroke();
     }
 
+    drawMap(ctx, anchor, worldToScreen, scale, width, height);
+
     // 3. Gambar Rute Referensi GPX (Garis Putus-putus Abu-abu di bawah jejak aktif)
     if (referenceRoute?.points && referenceRoute.points.length > 1) {
       ctx.save();
-      ctx.strokeStyle = refColor;
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([6, 5]);
+      ctx.strokeStyle = '#1A73E8';
+      ctx.lineWidth = 5;
+      ctx.shadowColor = '#fff';
+      ctx.shadowBlur = 4;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -489,7 +495,8 @@ function TrailCanvas({
       ctx.restore();
 
       // Waypoint dari rute referensi GPX
-      (referenceRoute.waypoints || []).forEach((rw) => {
+      drawRefPoints(ctx, referenceRoute.waypoints, toMeters, worldToScreen);
+      [].forEach((rw) => {
         const m = toMeters(rw.lat, rw.lon);
         const { sx, sy } = worldToScreen(m.x, m.y);
         ctx.save();
@@ -706,7 +713,7 @@ function TrailCanvas({
         onTouchStart={handlePointerDown}
         onTouchMove={handlePointerMove}
         onTouchEnd={handlePointerUp}
-        className="w-full h-[270px] sm:h-[300px] cursor-grab active:cursor-grabbing touch-none"
+        className="w-full h-[max(270px,calc(100dvh-440px))] cursor-grab active:cursor-grabbing touch-none"
       >
         <canvas ref={canvasRef} className="w-full h-full block" />
       </div>
@@ -1795,7 +1802,7 @@ export default function App() {
       let compassHeading = null;
       if (typeof event.webkitCompassHeading === 'number') {
         compassHeading = event.webkitCompassHeading;
-      } else if (event.absolute && typeof event.alpha === 'number') {
+      } else if ((event.type === 'deviceorientationabsolute' || event.absolute) && typeof event.alpha === 'number') {
         compassHeading = (360 - event.alpha) % 360;
       }
       if (compassHeading !== null && Number.isFinite(compassHeading)) {
@@ -1804,8 +1811,12 @@ export default function App() {
       }
     };
 
+    window.addEventListener('deviceorientationabsolute', handleOrientation, true);
     window.addEventListener('deviceorientation', handleOrientation, true);
-    return () => window.removeEventListener('deviceorientation', handleOrientation, true);
+    return () => {
+      window.removeEventListener('deviceorientationabsolute', handleOrientation, true);
+      window.removeEventListener('deviceorientation', handleOrientation, true);
+    };
   }, []);
 
   // Pemrosesan pembaruan titik GPS dari chip perangkat
@@ -1872,7 +1883,7 @@ export default function App() {
           speed: typeof pos.coords.speed === 'number' && pos.coords.speed >= 0 ? pos.coords.speed : 0,
           time: new Date(pos.timestamp || Date.now()).toISOString(),
         };
-        if (typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)) {
+        if (!hasDeviceCompass && pos.coords.speed > 1 && typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)) {
           setHeading(pos.coords.heading);
         }
         ingestPositionFix(fix, recordStatus === 'recording');
