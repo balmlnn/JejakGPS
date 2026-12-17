@@ -17,10 +17,13 @@ jobs:
           sed -i '/^```/d' src/App.jsx
           if [ -f map.js ]; then cp map.js src/map.js; fi
           test -f src/map.js || { echo "File map.js belum diunggah"; exit 1; }
+          test -f navrute.js || { echo "File navrute.js belum diunggah"; exit 1; }
+          cp navrute.js src/navrute.js
       - run: python3 unduh.py
       - run: python3 bg.py
       - run: python3 rapi.py
       - run: python3 lapangan.py
+      - run: python3 navigasi.py
       - run: npm install
       - run: npm run build
       - run: npx cap add android
