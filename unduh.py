@@ -64,9 +64,8 @@ export async function clearTiles() {
 
 mp = pathlib.Path('src/map.js')
 mjs = mp.read_text(encoding='utf-8')
-if 'planDownload' in mjs:
-    sys.exit('map.js sudah memiliki fitur unduh')
-mp.write_text(mjs + MAP_ADD, encoding='utf-8')
+if 'planDownload' not in mjs:
+    mp.write_text(mjs + MAP_ADD, encoding='utf-8')
 
 # ================= src/App.jsx: kartu Peta Offline =================
 CARD = r'''function OfflineMapCard({ theme, currentPos, referenceRoute, onToast }) {

@@ -1,4 +1,3 @@
-
 const mem = new Map();
 const MAX_Z = 17;
 const ARC = 'https://server.arcgisonline.com/ArcGIS/rest/services';
@@ -13,32 +12,27 @@ const LAYERS = {
 let current = 'default';
 try { const s = localStorage.getItem('peta_jenis'); if (LAYERS[s]) current = s; } catch {}
 
-function addSwitcher(box) {
-  if (!box || box.querySelector('[data-peta]')) return;
-  const bar = document.createElement('div');
-  bar.dataset.peta = '1';
-  bar.style.cssText = 'position:absolute;top:10px;left:46px;display:flex;border:1px solid #D6D9DF;border-radius:6px;overflow:hidden;background:#fff';
-  const paint = () => [...bar.children].forEach((b) => {
-    const on = b.dataset.id === current;
-    b.style.background = on ? '#EA580C' : '#fff';
-    b.style.color = on ? '#fff' : '#111318';
+// ---------- Jenis peta ----------
+export const LAYER_LIST = Object.entries(LAYERS).map(([id, l]) => ({ id, label: l.label }));
+export const getLayerId = () => current;
+export const getLayer = () => ({ id: current, label: LAYERS[current].label });
+
+// Minta kanvas digambar ulang (digabung per frame agar ringan)
+let redrawPending = false;
+const requestRedraw = () => {
+  if (redrawPending) return;
+  redrawPending = true;
+  requestAnimationFrame(() => {
+    redrawPending = false;
+    window.dispatchEvent(new Event('resize'));
   });
-  for (const [id, layer] of Object.entries(LAYERS)) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.dataset.id = id;
-    b.textContent = layer.label;
-    b.style.cssText = 'padding:6px 9px;font-size:11px;font-weight:700';
-    b.onclick = () => {
-      current = id;
-      try { localStorage.setItem('peta_jenis', id); } catch {}
-      paint();
-      window.dispatchEvent(new Event('resize'));
-    };
-    bar.appendChild(b);
-  }
-  paint();
-  box.appendChild(bar);
+};
+
+export function setLayer(id) {
+  if (!LAYERS[id]) return;
+  current = id;
+  try { localStorage.setItem('peta_jenis', id); } catch {}
+  requestRedraw();
 }
 
 async function load(url) {
@@ -53,22 +47,16 @@ async function load(url) {
       await cache.put(url, res.clone());
     }
     img.el = await createImageBitmap(await res.blob());
-    window.dispatchEvent(new Event('resize')); // gambar ulang kanvas
+    requestRedraw(); // gambar ulang kanvas
   } catch {
     setTimeout(() => mem.delete(url), 15000); // coba lagi nanti
   }
 }
 
 // ---------- Mode navigasi saat merekam ----------
-let dismissed = false;
-let shown = '';
-const read = () => {
-  try { return JSON.parse(localStorage.getItem('jejakgps_active_v1')) || {}; } catch { return {}; }
-};
-const isNav = () => read().recordStatus === 'recording' && !dismissed;
-
+// view.nav = true saat sedang merekam dan layar penuh aktif (diatur dari React)
 export function followUser(pos, toMeters, view) {
-  if (!pos || !isNav()) return view;
+  if (!pos || !view.nav) return view;
   const c = toMeters(pos.lat, pos.lon);
   return {
     worldCenterX: c.x, worldCenterY: c.y,
@@ -76,61 +64,6 @@ export function followUser(pos, toMeters, view) {
     centerX: view.width / 2 + view.pan.x, centerY: view.height * 0.6 + view.pan.y,
   };
 }
-
-const meters = (pts) => pts.slice(1).reduce((sum, b, i) => {
-  const a = pts[i];
-  const k = Math.PI / 180;
-  const h = Math.sin((b.lat - a.lat) * k / 2) ** 2
-    + Math.cos(a.lat * k) * Math.cos(b.lat * k) * Math.sin((b.lon - a.lon) * k / 2) ** 2;
-  return sum + 12742000 * Math.asin(Math.sqrt(h));
-}, 0);
-
-const make = (tag, css, parent) => {
-  const el = document.createElement(tag);
-  el.style.cssText = css;
-  parent.appendChild(el);
-  return el;
-};
-
-setInterval(() => {
-  const canvas = document.querySelector('canvas');
-  const box = canvas?.parentElement;
-  const wrap = box?.parentElement;
-  if (!wrap) { shown = ''; return; }
-  const s = read();
-  const recording = s.recordStatus === 'recording';
-  if (!recording) dismissed = false;
-  const mode = recording ? (dismissed ? 'kecil' : 'penuh') : 'mati';
-
-  let bar = wrap.querySelector('[data-nav]');
-  if (!bar) {
-    shown = '';
-    bar = make('div', '', wrap);
-    bar.dataset.nav = '1';
-    const info = make('div', 'flex:1;font-weight:800;font-size:20px;color:#111318', bar);
-    info.dataset.info = '1';
-    const btn = make('button', 'padding:12px 16px;border-radius:8px;background:#EA580C;color:#fff;font-weight:700;font-size:13px', bar);
-    btn.type = 'button';
-    btn.onclick = () => { dismissed = !dismissed; };
-  }
-  const [info, btn] = bar.children;
-  const sec = s.elapsedSeconds || 0;
-  const time = [sec / 3600, (sec / 60) % 60, sec % 60].map((n) => String(Math.floor(n)).padStart(2, '0')).join(':');
-  const m = meters(s.points || []);
-  info.textContent = `${m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(2) + ' km'}  •  ${time}`;
-
-  if (mode === shown) return;
-  shown = mode;
-  const full = mode === 'penuh';
-  wrap.style.cssText = full ? 'position:fixed;inset:0;z-index:9999;border-radius:0' : '';
-  box.style.height = full ? 'calc(100% - 88px)' : '';
-  info.style.display = full ? 'block' : 'none';
-  btn.textContent = full ? 'Jeda / Selesai' : 'Layar penuh';
-  bar.style.cssText = mode === 'mati' ? 'display:none'
-    : full ? 'position:absolute;left:0;right:0;bottom:0;height:88px;display:flex;align-items:center;gap:12px;padding:0 16px;background:#fff'
-    : 'position:absolute;left:10px;bottom:40px;display:flex';
-  window.dispatchEvent(new Event('resize'));
-}, 500);
 
 export function drawRefPoints(ctx, points, toMeters, worldToScreen) {
   for (const w of points || []) {
@@ -156,7 +89,6 @@ export function drawRefPoints(ctx, points, toMeters, worldToScreen) {
 }
 
 export function drawMap(ctx, anchor, worldToScreen, scale, width, height) {
-  addSwitcher(ctx.canvas.parentElement?.parentElement);
   const cos = Math.cos((anchor.lat * Math.PI) / 180);
   const z = Math.max(3, Math.min(MAX_Z, Math.round(Math.log2(156543.03 * cos * scale))));
   const n = 2 ** z;
@@ -191,4 +123,60 @@ export function drawMap(ctx, anchor, worldToScreen, scale, width, height) {
   ctx.fillRect(width - w - 6, height - 13, w + 6, 13);
   ctx.fillStyle = '#111';
   ctx.fillText(text, width - w - 3, height - 3);
+}
+
+// ---------- Unduh peta offline ----------
+const tileX = (lon, z) => Math.floor(((lon + 180) / 360) * 2 ** z);
+const tileY = (lat, z) => {
+  const r = (lat * Math.PI) / 180;
+  return Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * 2 ** z);
+};
+const countAt = (b, z) =>
+  (tileX(b.maxLon, z) - tileX(b.minLon, z) + 1) * (tileY(b.minLat, z) - tileY(b.maxLat, z) + 1);
+
+export function planDownload(b, layerId, limit = 3000) {
+  for (let maxZ = 17; maxZ >= 13; maxZ--) {
+    let total = 0;
+    for (let z = 10; z <= maxZ; z++) total += countAt(b, z);
+    if (total <= limit) {
+      const kb = layerId === 'satelit' ? 35 : 20;
+      return { bbox: b, maxZ, total, mb: Math.max(1, Math.round((total * kb) / 1024)) };
+    }
+  }
+  return { tooLarge: true };
+}
+
+export async function downloadTiles(plan, layerId, onProgress, signal) {
+  const b = plan.bbox;
+  const urls = [];
+  for (let z = 10; z <= plan.maxZ; z++) {
+    for (let x = tileX(b.minLon, z); x <= tileX(b.maxLon, z); x++) {
+      for (let y = tileY(b.maxLat, z); y <= tileY(b.minLat, z); y++) {
+        urls.push(LAYERS[layerId].url(z, x, y));
+      }
+    }
+  }
+  const cache = await caches.open('peta-v1');
+  let done = 0, failed = 0, i = 0;
+  const worker = async () => {
+    while (i < urls.length && !signal.aborted) {
+      const url = urls[i++];
+      try {
+        if (!(await cache.match(url))) {
+          const res = await fetch(url);
+          if (!res.ok) throw new Error(res.status);
+          await cache.put(url, res);
+        }
+      } catch { failed++; }
+      done++;
+      onProgress({ done, total: urls.length, failed });
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, () => worker()));
+  return { done, failed, total: urls.length };
+}
+
+export async function clearTiles() {
+  mem.clear();
+  await caches.delete('peta-v1');
 }
