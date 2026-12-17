@@ -140,5 +140,55 @@ rswap(
     };
   }, [recordStatus]);""", 'timer durasi')
 
+# ---------- 8. Tanjakan/turunan: abaikan noise GPS (ambang 3 m) ----------
+swap("const toDeg = (rad) => (rad * 180) / Math.PI;",
+"""const toDeg = (rad) => (rad * 180) / Math.PI;
+
+/**
+ * Menghitung total tanjakan & turunan dengan ambang (hysteresis) agar noise altitude GPS tidak ikut dihitung
+ */
+function elevationGain(pts, threshold = 3) {
+  if (!pts || pts.length < 2) return { ascent: 0, descent: 0 };
+  let ref = pts[0].ele ?? 0;
+  let ascent = 0;
+  let descent = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const e = pts[i].ele ?? 0;
+    const d = e - ref;
+    if (d >= threshold) {
+      ascent += d;
+      ref = e;
+    } else if (d <= -threshold) {
+      descent += -d;
+      ref = e;
+    }
+  }
+  return { ascent, descent };
+}""")
+rswap(r"\s*const dEle = \(points\[i\]\.ele \?\? 0\) - \(points\[i - 1\]\.ele \?\? 0\);\s*if \(dEle > 0\.5\) totalAscent \+= dEle;",
+      "", 'tanjakan telemetri')
+swap("const currentEle = currentPos?.ele ?? (points.length > 0 ? points[points.length - 1].ele : 0);",
+     "totalAscent = elevationGain(points).ascent;\n    const currentEle = currentPos?.ele ?? (points.length > 0 ? points[points.length - 1].ele : 0);")
+rswap(r"\s*const diff = \(pt\.ele \?\? 0\) - \(points\[i - 1\]\.ele \?\? 0\);\s*if \(diff > 0\.5\) totalAscent \+= diff;\s*if \(diff < -0\.5\) totalDescent \+= Math\.abs\(diff\);",
+      "", 'tanjakan profil elevasi')
+swap("const mappedWaypoints = waypoints.map((w) => {",
+     "const gain = elevationGain(points);\n    totalAscent = gain.ascent;\n    totalDescent = gain.descent;\n\n    const mappedWaypoints = waypoints.map((w) => {")
+
+# ---------- 9. Jangan simpan rute kosong ----------
+swap("const cleanName = trackTitleInput.trim() || 'Jejak Tanpa Nama';",
+"""if (points.length === 0 && waypoints.length === 0) {
+      setShowFinishSheet(false);
+      setElapsedSeconds(0);
+      setRecordStatus('idle');
+      try {
+        localStorage.removeItem(STORAGE_KEYS.ACTIVE);
+      } catch {
+        // Abaikan
+      }
+      showToast('Belum ada jejak terekam, tidak ada yang disimpan.');
+      return;
+    }
+    const cleanName = trackTitleInput.trim() || 'Jejak Tanpa Nama';""")
+
 app.write_text(code, encoding='utf-8')
 print('Perapian peta dan timer terpasang')
