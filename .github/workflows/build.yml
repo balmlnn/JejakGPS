@@ -19,7 +19,7 @@ jobs:
           test -f src/map.js || { echo "File map.js belum diunggah"; exit 1; }
       - run: python3 unduh.py
       - run: python3 bg.py
-      - run: python3 waktu.py
+      - run: python3 rapi.py
       - run: npm install
       - run: npm run build
       - run: npx cap add android
