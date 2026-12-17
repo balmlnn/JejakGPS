@@ -20,6 +20,7 @@ jobs:
       - run: python3 unduh.py
       - run: python3 bg.py
       - run: python3 rapi.py
+      - run: python3 lapangan.py
       - run: npm install
       - run: npm run build
       - run: npx cap add android
