@@ -15,20 +15,23 @@ jobs:
           ls ./*.jsx >/dev/null 2>&1 && cp "$(ls ./*.jsx | head -n 1)" src/App.jsx
           test -f src/App.jsx || { echo "File .jsx belum diunggah"; exit 1; }
           sed -i '/^```/d' src/App.jsx
-      - run: python3 peta.py
-      - run: python3 fix.py
+          if [ -f map.js ]; then cp map.js src/map.js; fi
+          test -f src/map.js || { echo "File map.js belum diunggah"; exit 1; }
+      - run: python3 unduh.py
       - run: python3 bg.py
       - run: npm install
       - run: npm run build
       - run: npx cap add android
       - name: Ikon dan izin
-      - name: Izin tracking background
-        run: sed -i 's#</manifest>#<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/></manifest>#' android/app/src/main/AndroidManifest.xml
         run: |
           cp -r res/. android/app/src/main/res/
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#</manifest>#<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/><uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/><uses-feature android:name="android.hardware.location.gps" android:required="false"/></manifest>#' $M
           mkdir -p ~/.android && cp signing/debug.keystore ~/.android/debug.keystore
+      - name: Izin tracking background
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's#</manifest>#<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/></manifest>#' $M
       - run: npx cap sync android
       - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
