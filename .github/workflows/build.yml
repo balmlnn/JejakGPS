@@ -24,6 +24,7 @@ jobs:
       - run: python3 rapi.py
       - run: python3 lapangan.py
       - run: python3 navigasi.py
+      - run: python3 gmaps.py
       - run: npm install
       - run: npm run build
       - run: npx cap add android
