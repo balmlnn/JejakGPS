@@ -61,15 +61,45 @@ export function followUser(pos, toMeters, view) {
   return {
     worldCenterX: c.x, worldCenterY: c.y,
     scale: view.autoFit ? 2.5 : view.manualScale,
-    centerX: view.width / 2 + view.pan.x, centerY: view.height * 0.6 + view.pan.y,
+    centerX: view.width / 2 + view.pan.x, centerY: view.height * (view.pivotY ?? 0.6) + view.pan.y,
   };
 }
 
-export function drawRefPoints(ctx, points, toMeters, worldToScreen) {
+export function drawRefPoints(ctx, points, toMeters, worldToScreen, bubble = false) {
   for (const w of points || []) {
     const m = toMeters(w.lat, w.lon);
     const { sx, sy } = worldToScreen(m.x, m.y);
+    const name = w.name.length > 18 ? w.name.slice(0, 17) + '…' : w.name;
     ctx.save();
+    if (bubble) {
+      ctx.font = '700 12px sans-serif';
+      const bw = ctx.measureText(name).width + 18;
+      const bh = 26;
+      const x = sx - bw / 2;
+      const y = sy - 14 - bh;
+      const r = 10;
+      ctx.fillStyle = '#3B1FF2';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + bw, y, x + bw, y + bh, r);
+      ctx.arcTo(x + bw, y + bh, x, y + bh, r);
+      ctx.lineTo(sx + 6, y + bh);
+      ctx.lineTo(sx, y + bh + 8);
+      ctx.lineTo(sx - 6, y + bh);
+      ctx.arcTo(x, y + bh, x, y, r);
+      ctx.arcTo(x, y, x + bw, y, r);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(name, sx, y + bh / 2 + 0.5);
+      ctx.restore();
+      continue;
+    }
     ctx.fillStyle = '#fff';
     ctx.strokeStyle = '#1A73E8';
     ctx.lineWidth = 3;
@@ -77,7 +107,6 @@ export function drawRefPoints(ctx, points, toMeters, worldToScreen) {
     ctx.arc(sx, sy, 7, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    const name = w.name.length > 18 ? w.name.slice(0, 17) + '…' : w.name;
     ctx.font = '700 11px sans-serif';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#1A73E8';
@@ -88,7 +117,7 @@ export function drawRefPoints(ctx, points, toMeters, worldToScreen) {
   }
 }
 
-export function drawMap(ctx, anchor, worldToScreen, scale, width, height, screenToWorld) {
+export function drawMap(ctx, anchor, worldToScreen, scale, width, height, screenToWorld, subdiv = 1) {
   const cos = Math.cos((anchor.lat * Math.PI) / 180);
   const z = Math.max(3, Math.min(MAX_Z, Math.round(Math.log2(156543.03 * cos * scale))));
   const n = 2 ** z;
@@ -105,7 +134,7 @@ export function drawMap(ctx, anchor, worldToScreen, scale, width, height, screen
     return worldToScreen((lo - anchor.lon) * 111320 * cos, -(la - anchor.lat) * 111320);
   };
 
-  // Sudut layar -> koordinat dunia (mendukung peta yang diputar)
+  // Sudut layar -> koordinat dunia (mendukung peta diputar dan dimiringkan)
   const o = worldToScreen(0, 0);
   const toWorld = screenToWorld
     || ((sx, sy) => ({ x: (sx - o.sx) / scale, y: (sy - o.sy) / scale }));
@@ -116,23 +145,41 @@ export function drawMap(ctx, anchor, worldToScreen, scale, width, height, screen
   const x1 = tx(Math.max(...lons));
   const y0 = ty(Math.max(...lats));
   const y1 = ty(Math.min(...lats));
-  if ((x1 - x0 + 1) * (y1 - y0 + 1) > 600) return;
+  if ((x1 - x0 + 1) * (y1 - y0 + 1) > 1500) return;
+
+  const N = Math.max(1, subdiv);
+  const ov = N > 1 ? 2.5 : 0.35; // tumpang-tindih antar potongan agar tidak ada celah
+  const outside = (pts) => {
+    const xs = pts.map((p) => p.sx);
+    const ys = pts.map((p) => p.sy);
+    return Math.max(...xs) < 0 || Math.min(...xs) > width || Math.max(...ys) < 0 || Math.min(...ys) > height;
+  };
 
   for (let x = x0; x <= x1; x++) {
     for (let y = y0; y <= y1; y++) {
+      // lewati tile yang tidak terlihat (tidak diunduh)
+      if (outside([screen(x, y), screen(x + 1, y), screen(x, y + 1), screen(x + 1, y + 1)])) continue;
       const url = LAYERS[current].url(z, x, y);
       const img = mem.get(url);
       if (!img) { load(url); continue; }
       if (!img.el) continue;
-      const a = screen(x, y);
-      const b = screen(x + 1, y);
-      const c = screen(x, y + 1);
       const w = img.el.width;
       const h = img.el.height;
-      ctx.save();
-      ctx.transform((b.sx - a.sx) / w, (b.sy - a.sy) / w, (c.sx - a.sx) / h, (c.sy - a.sy) / h, a.sx, a.sy);
-      ctx.drawImage(img.el, -0.3, -0.3, w + 0.6, h + 0.6);
-      ctx.restore();
+      const sw = w / N;
+      const sh = h / N;
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const a = screen(x + i / N, y + j / N);
+          const b = screen(x + (i + 1) / N, y + j / N);
+          const c = screen(x + i / N, y + (j + 1) / N);
+          const d = { sx: b.sx + c.sx - a.sx, sy: b.sy + c.sy - a.sy };
+          if (N > 1 && outside([a, b, c, d])) continue;
+          ctx.save();
+          ctx.transform((b.sx - a.sx) / sw, (b.sy - a.sy) / sw, (c.sx - a.sx) / sh, (c.sy - a.sy) / sh, a.sx, a.sy);
+          ctx.drawImage(img.el, i * sw, j * sh, sw, sh, -ov, -ov, sw + 2 * ov, sh + 2 * ov);
+          ctx.restore();
+        }
+      }
     }
   }
   const text = LAYERS[current].credit;
