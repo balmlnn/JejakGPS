@@ -426,5 +426,9 @@ if n != 1:
     sys.exit('Penanda referenceRoute di TrailCanvas tidak ditemukan')
 swap("onStopGuide={handleStopGuide}", "onStopGuide={handleStopGuide}\n                viewStyle={guideStyle}")
 
+# Pemilih file .gpx: Android tidak mengenali ekstensi .gpx pada filter 'accept' sehingga berkas tampak abu-abu.
+# Filter dibuka; isi berkas tetap divalidasi saat dibaca.
+swap('accept=".gpx,application/gpx+xml,text/xml"', 'accept="*/*"')
+
 app.write_text(code, encoding='utf-8')
 print('Gaya Gmaps, arah pulang, dan tombol lokasi terpasang')
